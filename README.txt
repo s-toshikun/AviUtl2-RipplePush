@@ -1,9 +1,9 @@
-RipplePush 1.7.0
+﻿RipplePush 1.7.0
 Windows x64 ／ AviUtl ExEdit2 2.1.24 向け ／ .NET Framework 4.8
 2026年12月29日　CC0 1.0 Universal
 
 ■ インストール・更新
-プロジェクトを保存して AviUtl2 を終了します。旧版は Plugin フォルダーの外に退避し、
+プロジェクトを保存して AviUtl2 を終了します。
 旧版 TLPhotoRipple.aux2 はファイル名が異なるため、上書きでは消えません。必ず退避してください。
 RipplePush.aux2 だけを従来の data\Plugin に置きます。同じプラグインを複数の場所に置かないでください。
 初回はプロジェクトのコピーで試してください。元に戻すときは本体の終了後に旧版と差し替えます。
@@ -85,3 +85,4 @@ SPDX-License-Identifier: CC0-1.0
 
 https://creativecommons.org/publicdomain/zero/1.0/
 https://creativecommons.org/publicdomain/zero/1.0/legalcode.ja
+
