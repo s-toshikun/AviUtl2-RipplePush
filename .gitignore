@@ -1,0 +1,6 @@
+/Source/*.dll
+/Source/*.exe
+/Source/*.aux2
+/Source/*.png
+/Source/*.pdb
+/dist/
