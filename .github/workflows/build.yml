@@ -1,0 +1,51 @@
+name: RipplePush
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.event_name == 'push'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test
+        shell: cmd
+        run: call Source\build.cmd
+      - name: Package
+        id: package
+        shell: pwsh
+        run: ./package.ps1
+  draft:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test
+        shell: cmd
+        run: call Source\build.cmd
+      - name: Package
+        id: package
+        shell: pwsh
+        run: ./package.ps1
+      - name: Create draft release
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.package.outputs.tag }}
+          ARCHIVE: ${{ steps.package.outputs.archive }}
+        run: |
+          gh release create "$env:TAG" "$env:ARCHIVE" dist/SHA256SUMS.txt --draft --target "$env:GITHUB_SHA" --title "RipplePush $env:TAG" --notes "Windows x64 / AviUtl ExEdit2 2.1.24"
