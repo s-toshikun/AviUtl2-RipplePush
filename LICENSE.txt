@@ -1,0 +1,15 @@
+CC0 1.0 Universal
+SPDX-License-Identifier: CC0-1.0
+
+本ソフトウェアは2026年12月28日に開発を開始し、生成AI（OpenAI ChatGPT／Codex）を活用して制作されました。
+
+本ソフトウェアについて、提供者が保有する著作権および関連する権利は、CC0 1.0 Universalに基づき、法令上認められる最大限の範囲で放棄します。権利放棄が認められない場合についても、同規定に基づき利用を許諾します。
+
+個人・法人、営利・非営利を問わず、自由に利用、改変、再配布できます。
+
+作者名の表記、使用報告、ニコニコ動画におけるコンテンツツリーへの登録はいずれも任意です。
+
+本ソフトウェアは現状有姿で提供され、法令上認められる範囲で、動作その他の保証はありません。
+
+https://creativecommons.org/publicdomain/zero/1.0/
+https://creativecommons.org/publicdomain/zero/1.0/legalcode.ja
