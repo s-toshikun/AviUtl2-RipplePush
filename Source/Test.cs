@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Runtime.InteropServices;
 using System.Linq;
 using System.Linq.Expressions;
@@ -37,10 +37,10 @@ class Test{
   Control c=Control.FromHandle(client);
   Func<int> visible=()=>c.Controls.Cast<Control>().Count(x=>IsWindowVisible(x.Handle));
   Console.WriteLine("embedded: "+IsWindowVisible(client)+" children: "+visible()+"/"+c.Controls.Count);
-  Assert(hiddenAtStart&&c.Visible&&IsWindowVisible(client)&&visible()==14);
+  Assert(hiddenAtStart&&c.Visible&&IsWindowVisible(client)&&visible()==16);
   ShowWindow(client,0);Assert(!IsWindowVisible(client));ShowWindow(client,5);host.Update();
   Console.WriteLine("explicit ShowWindow: "+visible());
-  host.Hide();host.Show();host.Update();Console.WriteLine("reshow: "+visible());Assert(visible()==14&&c.Visible);
+  host.Hide();host.Show();host.Update();Console.WriteLine("reshow: "+visible());Assert(visible()==16&&c.Visible);
   host.Hide();
  }
  static void Assert(bool ok){if(!ok)throw new Exception("Assertion failed");}
@@ -134,6 +134,190 @@ class Test{
   Assert(db[ob].f.SequenceEqual(new[]{100,102,104,105,106}));
   Console.WriteLine("PASS four midpoint modes, ordered packing and bounds");
  }
+ static void AlignmentModesTest(){
+  var a=Fake();
+  var text=ClipAt(1,true,60,90,125);var tail=ClipAt(1,false,166,180);
+  var anchor=ClipAt(2,true,100,399);var circle=ClipAt(3,true,390,459);
+  var orig=R.Capture(a).Key();
+  using(var f=new R.ToolPanel{mock=a,TopLevel=false}){
+   f.Poll();
+   var box=f.Controls.OfType<CheckBox>().Single(x=>x.Text=="短いオブジェクトは伸縮しない");
+   var input=f.Controls.OfType<TextBox>().Single();
+   Assert(box.Enabled&&!box.Checked&&input.Text=="300");
+   f.Run(0);f.Poll();
+   Assert(R.Capture(a).Selected.All(x=>x.Start==100&&x.End==399)&&db[tail].f[0]==440);
+   box.Checked=true;f.Run(0);f.Poll();
+   Assert(db[text].f.SequenceEqual(new[]{100,130,165})&&db[circle].f.SequenceEqual(new[]{100,169})&&db[anchor].f[1]==399);
+   input.Text="333";box.Checked=false;Assert(input.Text=="333");f.Run(0);
+   Assert(R.Capture(a).Selected.All(x=>x.Start==100&&x.End==432)&&db[tail].f[0]==473);
+   f.Run(2);Assert(orig==R.Capture(a).Key());
+  }
+  a=Fake();ClipAt(1,true,0,49);ClipAt(2,true,20,119);ClipAt(1,true,200,499);ClipAt(2,true,210,249);
+  using(var f=new R.ToolPanel{mock=a,TopLevel=false}){
+   f.Poll();var input=f.Controls.OfType<TextBox>().Single();
+   Assert(input.Text=="300");f.Run(0);
+   Assert(R.Capture(a).Selected.All(x=>x.Len==300&&(x.Start==20||x.Start==400)));
+   f.Run(2);foreach(var x in db.Values)x.sel=x.layer==1;
+   f.Poll();Assert(input.Text=="300"&&!f.Controls.OfType<CheckBox>().Single(x=>x.Text.StartsWith("短い")).Enabled);
+  }
+  Console.WriteLine("PASS OFF first, ON restore short offsets, OFF resize with tail push, undo, global maximum, multiple anchors and horizontal reselection");
+ }
+ static void ApplyButtonTest(){
+  var a=Fake();
+  var text=ClipAt(1,true,60,90,125);var anchor=ClipAt(3,true,100,399);
+  var circle=ClipAt(4,true,390,459);var blocker=ClipAt(1,false,420,500);
+  var original=R.Capture(a).Key();
+  using(var f=new R.ToolPanel{mock=a,TopLevel=false}){
+   var child=f.Handle;f.Show();SetParent(child,host.Handle);host.Show();host.Update();f.Poll();
+   var buttons=f.Controls.OfType<Button>().ToArray();
+   var apply=buttons.Single(x=>x.Text=="適用");var undo=buttons.Single(x=>x.Text=="取消");
+   var align=f.Controls.OfType<CheckBox>().Single(x=>x.Text.StartsWith("短い"));
+   var push=f.Controls.OfType<CheckBox>().Single(x=>x.Text.StartsWith("同じ"));
+   var input=f.Controls.OfType<TextBox>().Single();
+   Assert(apply.Enabled&&!undo.Enabled&&apply.Right<undo.Left&&align.Right<apply.Left);
+   align.Checked=true;Assert(input.Text=="300"&&original==R.Capture(a).Key());
+   apply.PerformClick();f.Poll();
+   Assert(undo.Enabled&&db[text].f.SequenceEqual(new[]{100,130,165})&&db[circle].f.SequenceEqual(new[]{100,169}));
+   align.Checked=false;Assert(input.Text=="300"&&db[text].f[2]==165);
+   apply.PerformClick();f.Poll();
+   Assert(R.Capture(a).Selected.All(x=>x.Start==100&&x.End==399));
+   buttons[1].PerformClick();f.Poll();
+   Assert(R.Capture(a).Selected.All(x=>x.Start==100&&x.End==400));
+   undo.PerformClick();f.Poll();Assert(original==R.Capture(a).Key()&&!undo.Enabled);
+   push.Checked=false;align.Checked=true;apply.PerformClick();align.Checked=false;
+   input.Text="9999";apply.PerformClick();f.Poll();
+   Assert(input.Text=="320"&&db[blocker].f[0]==420&&R.Capture(a).Selected.All(x=>x.Start==100&&x.End==419));
+   undo.PerformClick();Assert(original==R.Capture(a).Key());
+   align.Checked=true;apply.PerformClick();align.Checked=false;buttons[1].PerformClick();
+   Assert(R.Capture(a).Selected.All(x=>x.Start==100&&x.End==400));
+   undo.PerformClick();Assert(original==R.Capture(a).Key());
+   host.Hide();
+  }
+  Console.WriteLine("PASS Apply, uncheck, apply, extend, undo incl. midpoint and tail, aligned limit and direct arrow");
+ }
+ static void PrecisionTest(){
+  foreach(int fps in new[]{24,30,60,30000,60000}){
+   int k=fps>1000?1001:1;
+   var a=Fake();var first=ClipAt(1,true,10,60,109);var tail=ClipAt(1,false,130,169);
+   using(var f=new R.ToolPanel{mock=a,mockRate=fps,mockScale=k,TopLevel=false}){
+    f.Poll();var unit=f.Controls.OfType<ComboBox>().First();
+    var input=f.Controls.OfType<TextBox>().Single();
+    for(int i=0;i<1000;i++){
+     unit.SelectedIndex=1;unit.SelectedIndex=0;
+     Assert(input.Text=="100");
+     f.Run(1);Assert(db[tail].f[0]==131);
+     f.Run(-1);Assert(db[tail].f[0]==130&&db[first].f.SequenceEqual(new[]{10,60,109}));
+    }
+    unit.SelectedIndex=1;
+    for(int i=0;i<10;i++){f.Run(1);unit.SelectedIndex=0;unit.SelectedIndex=1;}
+    Assert(db[tail].f[0]==130+(int)Math.Round((decimal)fps/k));
+    Console.WriteLine("rate "+fps+"/"+k+" after 10 x 0.1s: "+(db[tail].f[0]-130)+" frames");
+    for(int i=0;i<10;i++)f.Run(-1);
+    Assert(db[tail].f[0]==130);
+   }
+  }
+ }
+ static void LimitTest(){
+  var a=Fake();
+  ClipAt(3,true,100,199);ClipAt(3,false,1000,1100);
+  ClipAt(4,true,100,199);var blocker=ClipAt(4,false,950,1100);
+  ClipAt(5,true,100,199);ClipAt(5,false,1500,1600);
+  var original=R.Capture(a).Key();
+  using(var f=new R.ToolPanel{mock=a,TopLevel=false}){
+   f.Poll();var input=f.Controls.OfType<TextBox>().Single();
+   var push=f.Controls.OfType<CheckBox>().Single(x=>x.Text.StartsWith("同じ"));
+   push.Checked=false;input.Text="9999";f.Run(0);
+   Assert(input.Text=="850"&&db[blocker].f[0]==950&&R.Capture(a).Selected.All(x=>x.End==949));
+   Assert(f.Controls.OfType<Label>().Any(x=>x.Text.Contains("制限しました")));
+   f.Run(1);Assert(input.Text=="850");f.Run(-1);Assert(input.Text=="849");
+   f.Run(2);Assert(R.Capture(a).Key()==original);
+   push.Checked=true;input.Text="9999";f.Run(0);
+   Assert(db[blocker].f[0]==10849&&input.Text=="9999");f.Run(2);
+   Assert(R.Capture(a).Key()==original);
+  }
+  a=Fake();ClipAt(0,true,50,99);ClipAt(0,true,110,159);ClipAt(0,false,270,290);
+  ClipAt(2,true,80,109);ClipAt(2,false,300,340);
+  var snap=R.Capture(a);var s=new R.Session(snap);
+  Assert(s.Limit(9999,true,snap.ids,false)==105&&s.Limit(9999,false,snap.ids,false)==110);
+  Assert(s.Limit(55,true,snap.ids,false)==55);
+  a=Fake();var text=ClipAt(1,true,60,125);var anchor=ClipAt(3,true,100,399);
+  var circle=ClipAt(4,true,390,459);ClipAt(3,false,600,650);
+  snap=R.Capture(a);s=new R.Session(snap);Assert(s.CanAlign);
+  Assert(s.Limit(9999,true,snap.ids,true)==500);
+  s.Write(a,s.Goal(500,true,false,R.Mode.Scale,snap.ids,true));
+  Assert(db[text].f.SequenceEqual(new[]{100,165})&&db[circle].f.SequenceEqual(new[]{100,169})&&db[anchor].f[1]==599);
+  s.Write(a,snap);Assert(R.Capture(a).Key()==snap.Key());
+  a=Fake();ClipAt(1,true,50,119);ClipAt(1,false,140,170);ClipAt(3,true,100,300);
+  snap=R.Capture(a);s=new R.Session(snap);
+  ExpectFail(()=>s.Goal(350,true,false,R.Mode.Scale,snap.ids,true));Assert(calls==0);
+  Console.WriteLine("PASS stationary blockers, common limit, notice, restore, offset starts, partial overlaps, collision rejection");
+ }
+ static void ColumnsTest(){
+  var a=Fake();
+  for(int l=1;l<=3;l++){ClipAt(l,true,100,297);ClipAt(l,true,318,497);}
+  var photo=ClipAt(4,true,139,176,246);
+  var photo2=ClipAt(4,true,350,457);
+  var tail=ClipAt(4,false,510,540);
+  var original=R.Capture(a);
+  var s=new R.Session(original);
+  Assert(s.CanAlign&&s.Seed()==198);
+  Func<int,bool,R.Snapshot> plan=(n,gap)=>s.Goal(n,gap,true,R.Mode.Scale,original.ids,true);
+  s.Write(a,plan(213,true));
+  Assert(db[photo].f.SequenceEqual(new[]{100,137,207})&&db[photo2].f.SequenceEqual(new[]{333,440}));
+  Assert(db[tail].f[0]==558&&s.current.Selected.Count(x=>x.Len==213)==6);
+  s.Write(a,plan(213,false));Assert(db[photo2].f[0]==313&&db[tail].f[0]==538);
+  var before=calls;ExpectFail(()=>plan(107,false));Assert(before==calls);
+  s.Write(a,plan(100,true));Assert(db[photo2].f[0]==220);
+  s.Write(a,plan(260,false));Assert(db[photo2].f[0]==360&&db[photo].f[1]==137);
+  s.Write(a,original);Assert(R.Capture(a).Key()==original.Key());
+  using(var f=new R.ToolPanel{mock=a,TopLevel=false}){
+   f.Poll();
+   var align=f.Controls.OfType<CheckBox>().Single(x=>x.Text.StartsWith("短い"));
+   Assert(!align.Checked&&align.Enabled);align.Checked=true;
+   f.Controls.OfType<TextBox>().Single().Text="213";f.Run(0);f.Poll();
+   Assert(db[photo2].f[0]==333&&db[photo].f[2]==207);
+   f.Run(2);Assert(R.Capture(a).Key()==original.Key());
+   foreach(var x in db.Values)x.sel=x.layer==1;
+   f.Poll();Assert(!align.Enabled&&align.Checked);
+   var gapBox=f.Controls.OfType<CheckBox>().Single(x=>x.Text.Contains("空白"));
+   Assert(gapBox.Text.StartsWith("選択"));
+   f.Controls.OfType<TextBox>().Single().Text="210";f.Run(0);f.Poll();
+   Assert(R.Capture(a).Selected.All(x=>x.Len==210)&&align.Checked&&!align.Enabled);
+   f.Run(2);
+   foreach(var e in db)e.Value.sel=e.Key!=tail;
+   f.Poll();Assert(align.Enabled&&align.Checked&&gapBox.Text.StartsWith("組"));
+   f.Controls.OfType<TextBox>().Single().Text="213";f.Run(0);
+   Assert(db[photo].f[2]==207&&db[photo2].f[0]==333);
+   f.Run(2);align.Checked=false;
+   foreach(var x in db.Values)x.sel=x.layer==1;
+   f.Poll();Assert(!align.Enabled&&!align.Checked);
+   foreach(var e in db)e.Value.sel=e.Key!=tail;
+   f.Poll();Assert(align.Enabled&&!align.Checked);
+  }
+  a=Fake();ClipAt(0,true,0,199);ClipAt(1,false,5,20);ClipAt(1,true,40,147);
+  original=R.Capture(a);s=new R.Session(original);
+  ExpectFail(()=>s.Write(a,plan(300,true)));Assert(calls==0);
+  a=Fake();ClipAt(0,true,0,199);ClipAt(1,true,40,147);
+  original=R.Capture(a);s=new R.Session(original);
+  s.Write(a,plan(60,true));s.Write(a,plan(71,true));
+  Assert(s.current.tracks[0][0].Len==71&&s.current.tracks[1][0].Len==108);
+  a=Fake();ClipAt(0,true,0,99);ClipAt(1,true,100,199);
+  Assert(!new R.Session(R.Capture(a)).CanAlign);
+  a=Fake();var ctrl=ClipAt(2,true,100,800);var txt=ClipAt(3,true,270,440);var circle=ClipAt(4,true,460,750);
+  using(var f=new R.ToolPanel{mock=a,TopLevel=false}){
+   f.Poll();var check=f.Controls.OfType<CheckBox>().Single(x=>x.Text.StartsWith("短い"));
+   Assert(check.Enabled);check.Checked=true;
+   f.Controls.OfType<TextBox>().Single().Text="750";f.Run(0);
+   Assert(db[ctrl].f.SequenceEqual(new[]{100,849})&&db[txt].f.SequenceEqual(new[]{100,270})&&db[circle].f.SequenceEqual(new[]{100,390}));
+   f.Run(2);Assert(db[circle].f[0]==460&&db[txt].f[0]==270&&db[ctrl].f[1]==800);
+  }
+  a=Fake();ClipAt(2,true,100,800);ClipAt(3,true,270,440);ClipAt(3,true,460,750);
+  Assert(!new R.Session(R.Capture(a)).CanAlign);
+  a=Fake();ClipAt(2,true,100,250);ClipAt(3,true,200,350);ClipAt(4,true,300,450);
+  Assert(!new R.Session(R.Capture(a)).CanAlign);
+  Console.WriteLine("PASS spanning clip, disjoint children, restore, same layer and chain rejection.");
+  Console.WriteLine("PASS column sync: 2 x 4, preserved 108f, gaps, tail, UI, undo, overlap rejection, stable reference.");
+ }
  static void RevisionTest(){
   var a=Fake();var id=ClipAt(1,true,0,30,60,90);
   var name=Marshal.StringToHGlobalUni("写真 & 字幕");
@@ -185,11 +369,11 @@ class Test{
    f.Height-=70;
    btn[1].PerformClick();btn[1].PerformClick();Assert(input.Text=="152"&&R.Capture(a).Selected.All(x=>x.Len==152));
    using(var b=new System.Drawing.Bitmap(f.Width,f.Height)){f.DrawToBitmap(b,f.ClientRectangle);b.Save("Panel.png",System.Drawing.Imaging.ImageFormat.Png);}
-   btn[2].PerformClick();Assert(R.Capture(a).Key()==key);
+   btn[3].PerformClick();Assert(R.Capture(a).Key()==key);
    unit.SelectedIndex=1;input.Text="4";f.Run(0);Assert(R.Capture(a).Selected.All(x=>x.Len==120));
    Row(2000,10,false);var external=R.Capture(a).Key();f.Run(2);Assert(R.Capture(a).Key()==external);
-   f.Poll();Assert(!btn[2].Enabled);btn[1].PerformClick();Assert(btn[2].Enabled);
-   db.Values.First().sel=false;f.Poll();Assert(!btn[2].Enabled);
+   f.Poll();Assert(!btn[3].Enabled);btn[1].PerformClick();Assert(btn[3].Enabled);
+   db.Values.First().sel=false;f.Poll();Assert(!btn[3].Enabled);
    foreach(var clip in db.Values)clip.sel=false;f.Poll();Assert(!btn[0].Enabled);
    host.Hide();Console.WriteLine("PASS panel conversion, repeat, restore, external edit guard, selection");
   }
@@ -227,7 +411,7 @@ class Test{
    focus=new P(1);f.Poll();Assert(input.Enabled&&input.Text=="150");
    focus=new P(2);f.Run(1);Assert(db[new P(1)].f.Last()==149);
    f.Poll();btn[1].PerformClick();Assert(db[new P(2)].f.Last()==150&&db[new P(1)].f.Last()==149);
-   btn[2].PerformClick();Assert(db[new P(2)].f.Last()==149);
+   btn[3].PerformClick();Assert(db[new P(2)].f.Last()==149);
    focus=P.Zero;f.Poll();Assert(!input.Enabled&&input.Text=="");
    foreach(var c in db.Values)c.sel=c.f[0]==0;
    focus=new P(5);f.Poll();Assert(input.Text=="150");
@@ -271,14 +455,45 @@ class Test{
      if(pass<4){db.Clear();uid=0;Row(0,150,true);Row(150,75,false);}
     }
    }
+   // Compare fresh panel edits with actual modal callbacks for both shared options.
+   for(int mask=0;mask<4;mask++){
+    bool keep=(mask&1)!=0,push=(mask&2)!=0;
+    Action reset=()=>{
+     db.Clear();uid=0;
+     ClipAt(0,true,10,30,59);ClipAt(1,true,20,169);
+     ClipAt(0,true,210,259);ClipAt(1,true,220,369);
+     ClipAt(0,false,400,419);ClipAt(1,false,450,469);
+    };
+    reset();
+    using(var compare=new R.ToolPanel{mock=a,TopLevel=false}){
+     compare.Poll();
+     var boxes=compare.Controls.OfType<CheckBox>().ToArray();
+     boxes.Single(x=>x.Text.Contains("空白")).Checked=keep;
+     boxes.Single(x=>x.Text.Contains("後続")).Checked=push;
+     compare.Controls.OfType<TextBox>().Single().Text="210";compare.Run(0);
+    }
+    var expected=R.Capture(a).Key();
+    Assert(db[new P(1)].f[0]==20&&db[new P(1)].f.Last()==19+(push?210:(keep?165:190)));
+    reset();bool seen=false;Exception failure=null;
+    using(var timer=new Timer{Interval=45}){
+     timer.Tick+=(sender,e)=>{
+      var w=Application.OpenForms.OfType<R.QuickDialog>().FirstOrDefault();if(w==null)return;
+      timer.Stop();
+      try{
+       seen=true;Assert(w.frames.Text=="150"&&w.sec.Text=="5");
+       w.keep.Checked=keep;w.push.Checked=push;w.frames.Text="210";w.ok.PerformClick();
+      }catch(Exception ex){failure=ex;w.Close();}
+     };
+     timer.Start();open(entries[@"RipplePush\"+labels[0]]);
+    }
+    if(failure!=null)throw failure;Assert(seen&&expected==R.Capture(a).Key());
+   }
+   Console.WriteLine("PASS modal vs panel: longest seed, vertical anchors, gaps, followers, cap, all four combinations");
    Console.WriteLine("PASS four nested menu entries and midpoint positions, modal quick dialog, conversion, Esc, captured IDs, OK, Enter, tail");
   }
   GC.KeepAlive(funcs);Marshal.FreeHGlobal(api);Marshal.FreeHGlobal(edit);Marshal.FreeHGlobal(info);
  }
  static void LiveTest(){
-  Assert(R.Step(10,1,1,true,30000,1001)==301m*1001/30000);
-  Assert(R.Step(10,-1,0.1m,false,24,1)==9.9m);
-  ExpectFail(()=>R.Step(1,1,0.5m,true,30,1));
   var rng=new Random(754);
   for(int u=0;u<65;u++){
    var a=Fake();
@@ -324,7 +539,7 @@ class Test{
   };
   ((Entry)Marshal.GetDelegateForFunctionPointer(p,typeof(Entry)))(table);
   Assert(registered&&menu!=null&&entries.Count==4&&entries.Values.Distinct().Count()==4);EmbeddedTest();
-  TestRebind(); Horizontal();Points();try{LiveTest();DialogTest();RevisionTest();HostTest();}catch(Exception e){Console.WriteLine(e.GetType().Name+" "+e.Message+" "+e.StackTrace);Environment.Exit(1);}
+  AlignmentModesTest();ApplyButtonTest();PrecisionTest();LimitTest();ColumnsTest();TestRebind(); Horizontal();Points();try{LiveTest();DialogTest();RevisionTest();HostTest();}catch(Exception e){Console.WriteLine(e.GetType().Name+" "+e.Message+" "+e.StackTrace);Environment.Exit(1);}
   GC.KeepAlive(get);GC.KeepAlive(reg);Marshal.FreeHGlobal(table);
   var a=Fake();Row(30,144,true);Row(174,180,true);Row(354,75,true);Row(459,180,true);Row(639,90,true);Row(849,144,true);Row(1100,15,false);
   var s=R.Capture(a);var list=R.Plan(s,300,true,true,true);

@@ -2,7 +2,12 @@ $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 $binary = (Resolve-Path 'Source/RipplePush.aux2').Path
 $version = [Reflection.AssemblyName]::GetAssemblyName($binary).Version.ToString(3)
+$revision = [Reflection.AssemblyName]::GetAssemblyName($binary).Version.Revision
 $tag = "v$version"
+if ($revision -gt 0) {
+    $tag += "-beta.$revision"
+    $version += "$([char]0x03b2)$revision"
+}
 if ((Get-Content README.txt -First 1 -Encoding UTF8).Trim() -ne "RipplePush $version") {
     throw 'README.txt and Bridge.il version mismatch'
 }

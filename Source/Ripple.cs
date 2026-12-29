@@ -1,4 +1,4 @@
-﻿// RipplePush - Windows x64 / AviUtl ExEdit2 2.1.24, .NET Framework 4.8
+// RipplePush - Windows x64 / AviUtl ExEdit2 2.1.24, .NET Framework 4.8
 // See README for ABI references. No disk writes or network calls in this plugin.
 using System;
 using System.Collections.Generic;
@@ -62,9 +62,10 @@ public static class RipplePush {
    Snapshot selected=null;
    WithSection(8,t=>selected=Capture(new Api(t)));
    var session=new Session(selected);
-   using(var d=new QuickDialog(info[0],info[1],selected.Selected.OrderBy(x=>x.Start).First().Len,(frames,keep,push)=>{
+   using(var d=new QuickDialog(info[0],info[1],session.Seed(),(frames,keep,push)=>{
     Check(Slot<Num>(handle,7)()==0,"再生・出力を止めてください。");
-    var goal=session.Goal(frames,keep,push,midpoint,selected.ids);
+    int applied;
+    var goal=session.PlanEdit(frames,keep,push,midpoint,selected.ids,false,out applied);
     WithSection(0,t=>{
      P p=Marshal.ReadIntPtr(t);
      Check(p!=P.Zero&&Marshal.ReadInt32(p,8)==info[0]&&Marshal.ReadInt32(p,12)==info[1]&&Marshal.ReadInt32(p,72)==info[2],"シーンが変わりました。");
@@ -379,16 +380,123 @@ public static class RipplePush {
  }
  // Initial anchors preserve gap and cancellation semantics. Current is used to
  // verify/reacquire the edit handles and build a collision-free transition.
+ // A column is a set of simultaneous selections. Never pair unrelated
+ // objects by ordinal alone when a track has a missing object.
+ sealed class Column {
+  public List<Item> clips=new List<Item>();
+  public int start,end,longest;
+ }
+ static List<Column> Columns(Snapshot s){
+  if(s.tracks.Count<2)return null;
+  var result=new List<Column>();
+  Column col=null;
+  var layers=new HashSet<int>();
+  foreach(var x in s.Selected.OrderBy(x=>x.Start)){
+   if(col==null||x.Start>col.end){
+    col=new Column{start=x.Start,end=x.End};result.Add(col);
+    layers.Clear();
+   }
+   if(!layers.Add(x.layer))return null;
+   col.end=Math.Max(col.end,x.End);
+   col.longest=Math.Max(col.longest,x.Len);
+   col.clips.Add(x);
+  }
+  foreach(var c in result){
+   if(c.clips.Count<2)return null;
+   var anchor=c.clips.First(x=>x.Len==c.longest);
+   if(c.clips.Any(x=>x.Start>anchor.End||x.End<anchor.Start))return null;
+   c.start=anchor.Start;c.end=anchor.End;
+  }
+  return result;
+ }
+ static void AlignColumns(Snapshot s,List<Column> columns,int len,bool keep,bool push,Mode mode,Dictionary<long,Item> basis,bool preserveShort){
+  Check(columns!=null&&len>0,"縦に重なるオブジェクトを各組で選択してください。");
+  checked {
+   int delta=0,previousEnd=-1;
+   var shifts=new Dictionary<long,int>();
+   foreach(var c in columns){
+    int start=keep||previousEnd<0?c.start+delta:previousEnd+1;
+    previousEnd=start+(len-1);
+    delta=previousEnd-c.end;
+    foreach(var x in c.clips){
+     // Freeze lengths and membership at capture, even after repeated arrow presses.
+     x.dest=(!preserveShort||x.Len==c.longest)?Resize(basis[x.id],start,len,mode):
+       x.orig.Select(f=>checked(start+(f-x.Start))).ToArray();
+     // Uniform resizing also pushes the tail of a formerly short clip.
+     shifts.Add(x.id,preserveShort?delta:x.dest.Last()-x.End);
+    }
+   }
+   foreach(var row in s.tracks){
+    int shift=0,next=0;
+    foreach(var x in row){
+     if(!shifts.TryGetValue(x.id,out delta)){
+      x.dest=x.orig.Select(f=>checked(f+shift)).ToArray();
+     }else shift=push?delta:0;
+     Check(x.dest[0]>=next,"レイヤー "+(x.layer+1)+" で重なるため変更できません。長さや空白を確認してください。");
+     next=x.dest.Last()+1;
+    }
+   }
+  }
+ }
  public sealed class Session {
+  // Both settings use the same frozen anchors and undo snapshot.
   public readonly Snapshot initial;
   public Snapshot current;
   public bool dirty;
   Dictionary<long,Item> basis;
   public Dictionary<long,Item> selected;
   public void RebasePoints(){basis=selected;}
-  public Session(Snapshot first){initial=first;current=first;selected=first.Selected.ToDictionary(x=>x.id);RebasePoints();}
-  public Snapshot Goal(int frames,bool keep,bool push,Mode mode,HashSet<long> ids){
-   Plan(initial,frames,keep,push,mode,ids,basis);
+  readonly List<Column> columns;
+  public bool CanAlign {get{return columns!=null;}}
+  public int Seed(){return initial.Selected.Max(x=>x.Len);}
+  public Session(Snapshot first){columns=Columns(first);initial=first;current=first;selected=first.Selected.ToDictionary(x=>x.id);RebasePoints();}
+  // With stationary followers each boundary is offset + count * requested length.
+  // Only fixed, unselected objects provide upper bounds. Goal still validates collisions.
+  public int Limit(int requested,bool keep,HashSet<long> ids,bool align,bool preserveShort=true){
+   long limit=requested;
+   if(!align){
+    foreach(var row in initial.tracks){
+     long offset=0,count=0;int last=0;
+     foreach(var x in row){
+      if(ids.Contains(x.id)){
+       if(count==0)offset=x.Start;
+       else if(keep)offset+=(long)x.Start-last-1;
+       count++;last=x.End;
+      }else if(count>0){
+       limit=Math.Min(limit,((long)x.Start-offset)/count);
+       count=0;
+      }
+     }
+    }
+   }else{
+    var blockers=new Dictionary<long,int>();
+    foreach(var row in initial.tracks)
+     for(int i=1;i<row.Length;i++)
+      if(ids.Contains(row[i-1].id)&&!ids.Contains(row[i].id))blockers[row[i-1].id]=row[i].Start;
+    long offset=columns[0].start;
+    for(int i=0;i<columns.Count;i++){
+     var c=columns[i];
+     if(i>0&&keep)offset+=(long)c.start-columns[i-1].end-1;
+     foreach(var x in c.clips){
+      int stop;if(!blockers.TryGetValue(x.id,out stop))continue;
+      bool resize=!preserveShort||x.Len==c.longest;
+      long count=i+(resize?1:0);
+      if(count>0)limit=Math.Min(limit,(stop-offset-(resize?0:x.Len))/count);
+     }
+    }
+   }
+   Check(limit>=1,"後続の手前に配置できる長さがありません。");
+   return (int)limit;
+  }
+  public Snapshot PlanEdit(int requested,bool keep,bool push,Mode mode,HashSet<long> ids,bool preserveShort,out int applied){
+   applied=requested;
+   if(!push&&selected.Values.Any(x=>ids.Contains(x.id)&&x.Len>0&&requested>x.Len))
+    applied=Limit(requested,keep,ids,CanAlign,preserveShort);
+   return Goal(applied,keep,push,mode,ids,CanAlign,preserveShort);
+  }
+  public Snapshot Goal(int frames,bool keep,bool push,Mode mode,HashSet<long> ids,bool align=false,bool preserveShort=true){
+   if(align)AlignColumns(initial,columns,frames,keep,push,mode,basis,preserveShort);
+   else Plan(initial,frames,keep,push,mode,ids,basis);
    var goal=new Snapshot{ids=initial.ids};
    foreach(var row in initial.tracks)
     goal.tracks.Add(row.Select(x=>new Item{id=x.id,layer=x.layer,orig=x.dest}).ToArray());
@@ -398,6 +506,12 @@ public static class RipplePush {
    Snapshot fresh=Rebind(a,current);
    var change=new List<Item>();
    for(int i=0;i<fresh.tracks.Count;i++){
+    var first=fresh.tracks[i][0];
+    int to=goal.tracks[i][0].Start;
+    if(to<first.Start){
+     var blocker=a.find(first.layer,to);
+     Check(blocker==first.o,"レイヤー "+(first.layer+1)+" の手前に未選択のオブジェクトがあります。");
+    }
     var row=fresh.tracks[i];
     for(int j=0;j<row.Length;j++){
      var x=row[j];var y=goal.tracks[i][j];
@@ -422,23 +536,15 @@ public static class RipplePush {
   int n=checked((int)Math.Round(sec*rate/scale,MidpointRounding.AwayFromZero));
   Check(n>0,"1フレーム以上の長さにしてください。");return n;
  }
- internal static decimal Step(decimal sec,int dir,decimal amount,bool inFrames,int rate,int scale){
-  Check(amount>0&&(!inFrames||amount==decimal.Truncate(amount)),"フレームの増減幅には正の整数を入力してください。");
-  decimal value=inFrames?(Frames(sec,rate,scale)+dir*amount)*scale/rate:sec+dir*amount;
-  Check(value>0&&value<=86400,"長さの範囲を超えます。増減幅を小さくしてください。");
-  int rounded=Frames(value,rate,scale);
-  Check(rounded!=Frames(sec,rate,scale),"この増減幅ではフレームが変わりません。幅を大きくしてください。");
-  return value;
- }
  public sealed class ToolPanel:Form {
   [DllImport("user32.dll")] static extern bool IsWindowVisible(P h);
   
   Session s; int rate,scale,scene,unitIndex; bool busy;
   HashSet<long> marked=new HashSet<long>();
   Label header,status; TextBox length; ComboBox unit,width,mode;
-  CheckBox keep,push,include; Button undo,left,right;
+  CheckBox keep,push,include,shortAlign; Button apply,undo,left,right;
   string[] steps={"1","0.1"};
-  public Api mock;
+  public Api mock; internal int mockRate=30,mockScale=1;
   T Add<T>(T c,int x,int y,int w,int h) where T:Control{
    c.SetBounds(x,y,w,h);Controls.Add(c);return c;
   }
@@ -454,7 +560,7 @@ public static class RipplePush {
   }
   public ToolPanel(){
    FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;AutoScaleMode=AutoScaleMode.None;
-   Font=new Font("Yu Gothic UI",10);Text=Title;ClientSize=new Size(544,226);
+   Font=new Font("Yu Gothic UI",10);Text=Title;ClientSize=new Size(544,250);
    SuspendLayout();
    header=L("タイムラインでオブジェクトを選択してください",14,6,516,25);header.AutoEllipsis=true;header.UseMnemonic=false;header.ForeColor=Color.FromArgb(0,90,98);
    var lengthLabel=L("オブジェクト長",14,39,105,26);
@@ -465,32 +571,37 @@ public static class RipplePush {
    right=B("▶",346,39,36,26);
    var stepLabel=L("増減幅",398,39,56,26);
    width=Add(new ComboBox(),455,39,75,26);Presets();
-   status=L("長さを入力して Enter、または左右の矢印で反映",14,76,516,51);
+   status=L("「適用」または Enter で反映。左右の矢印で微調整",14,76,516,51);
    status.Padding=new Padding(8,0,4,0);status.BackColor=Color.FromArgb(231,243,244);
    L("中間点の扱い",14,139,105,26);
    mode=Add(new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList},120,139,410,26);
    mode.Items.AddRange(choices);mode.SelectedIndex=0;
    mode.SelectedIndexChanged+=(o,e)=>{if(s!=null)s.RebasePoints();};
-   keep=Add(new CheckBox{FlatStyle=FlatStyle.System,Text="選択したオブジェクトどうしの空白を維持する",Checked=true},15,171,374,25);
-   push=Add(new CheckBox{FlatStyle=FlatStyle.System,Text="同じレイヤーの後続も移動する（途中の未選択も含む）",Checked=true},15,195,375,25);
+   keep=Add(new CheckBox{FlatStyle=FlatStyle.System,Text="選択したオブジェクトどうしの空白を維持する",Checked=true},15,171,337,25);
+   shortAlign=Add(new CheckBox{FlatStyle=FlatStyle.System,Text="短いオブジェクトは伸縮しない"},15,195,337,25);
+
+   push=Add(new CheckBox{FlatStyle=FlatStyle.System,Text="同じレイヤーの後続も移動する（途中の未選択も含む）",Checked=true},15,219,337,25);
    include=Add(new CheckBox{FlatStyle=FlatStyle.System,Text="グループ内のオブジェクトも時間を変更する",Checked=true},15,230,291,26);
    var groups=Add(new LinkLabel{Text="所属を指定",TextAlign=ContentAlignment.MiddleLeft},307,230,86,26);
    include.Visible=groups.Visible=false;
    include.SetBounds(0,0,1,1);groups.SetBounds(0,0,1,1);
-   undo=B("変更を取り消す",398,179,132,33);
+   apply=B("適用",360,191,80,33);
+   undo=B("取消",450,191,80,33);
+   apply.Click+=(o,e)=>Run(0);
    EnabledState(false);
    using(var g=CreateGraphics()){float f=g.DpiX/96f;if(f>1.01f)Scale(new SizeF(f,f));}
    Action align=()=>{foreach(Control c in new Control[]{lengthLabel,left,length,right,stepLabel,width}){c.Top=unit.Top;c.Height=unit.Height;}};
    align();unit.SizeChanged+=(o,e)=>align();
    AutoScrollMinSize=ClientSize;AutoScroll=true;ResumeLayout();
    left.Click+=(o,e)=>Run(-1);right.Click+=(o,e)=>Run(1);undo.Click+=(o,e)=>Run(2);
+   length.TextChanged+=(o,e)=>{exact=null;};
    length.KeyDown+=(o,e)=>{if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;Run(0);}};
    unit.SelectedIndexChanged+=(o,e)=>{
     if(unitIndex==unit.SelectedIndex)return;
     try{
-     int n=length.Text==""?0:ReadFrames();
+     decimal value=length.Text==""?0:ReadExact();int n=value==0?0:Rounded(value);
      steps[unitIndex]=width.Text;unitIndex=unit.SelectedIndex;Presets();
-     if(n>0)Display(n);
+     if(n>0)Display(n,value);
     }catch(Exception ex){unit.SelectedIndex=unitIndex;Error(ex);}
    };
    groups.LinkClicked+=(o,e)=>Groups();
@@ -507,15 +618,32 @@ public static class RipplePush {
    width.Items.Clear();width.Items.AddRange(unitIndex==0?new object[]{"1","2","5","10","15","30","60"}:new object[]{"0.1","0.25","0.5","1","2","5","10"});
    width.Text=steps[unitIndex];
   }
+  bool PreserveShort{get{return shortAlign.Enabled&&shortAlign.Checked;}}
+  void SyncKeepLabel(){
+    keep.Text=shortAlign.Enabled?"組と組の間の空白を維持する":"選択したオブジェクトどうしの空白を維持する";
+  }
   void EnabledState(bool active){
-   left.Enabled=right.Enabled=length.Enabled=active;undo.Enabled=active&&s.dirty;
+   shortAlign.Enabled=active&&s.CanAlign;
+   SyncKeepLabel();
+   apply.Enabled=left.Enabled=right.Enabled=length.Enabled=active;undo.Enabled=active&&s.dirty;
   }
   void Error(Exception e){status.ForeColor=Color.DarkRed;status.Text=e.Message;}
   void Note(string t){status.ForeColor=Color.FromArgb(20,66,74);status.Text=t;}
-  void Display(int n){length.Text=unitIndex==0?n.ToString():((decimal)n*scale/rate).ToString("0.######",inv);}
-  int ReadFrames(){
-   if(unitIndex==1)return Frames(Number(length.Text),rate,scale);
-   int n;Check(int.TryParse(length.Text,out n)&&n>0&&(decimal)n*scale<=86400m*rate,"フレーム数は正の整数で、24 時間以内にしてください。");return n;
+  // One frame = scale ticks. A second adds rate ticks, without rounding per click.
+  decimal? exact;
+  void Display(int n,decimal? value=null){
+   length.Text=unitIndex==0?n.ToString():((decimal)n*scale/rate).ToString("0.######",inv);
+   exact=value??((decimal)n*scale);
+  }
+  decimal ReadExact(){
+   if(exact.HasValue)return exact.Value;
+   if(unitIndex==1)return Number(length.Text)*rate;
+   int n;Check(int.TryParse(length.Text,out n)&&n>0&&(decimal)n*scale<=86400m*rate,"フレーム数は正の整数で、24 時間以内にしてください。");return (decimal)n*scale;
+  }
+  int Rounded(decimal value){
+   Check(value>0&&value<=86400m*rate,"長さの範囲を超えます。");
+   int n=checked((int)Math.Round(value/scale,MidpointRounding.AwayFromZero));
+   Check(n>=1,"1フレーム以上の長さにしてください。");return n;
   }
   [DllImport("user32.dll")] static extern int GetWindowLong(P hwnd,int index);
   [DllImport("user32.dll")] static extern bool ShowWindow(P hwnd,int cmd);
@@ -564,7 +692,7 @@ public static class RipplePush {
    base.WndProc(ref m);
   }
   void SectionCall(int slot,Action<Api,int,int,int> action){
-   if(mock!=null){action(mock,30,1,0);return;}
+   if(mock!=null){action(mock,mockRate,mockScale,0);return;}
    Check(Slot<Num>(handle,7)()==0,"再生・出力を止めてください。");
    if(slot==8){
     int[] info=GetInfo();
@@ -614,15 +742,15 @@ public static class RipplePush {
       P raw=a.layerName==null?P.Zero:a.layerName(layer);
       string label=raw==P.Zero?null:Marshal.PtrToStringUni(raw);
       captionText="現在のオブジェクト 1 個　／　"+(string.IsNullOrWhiteSpace(label)?"レイヤー"+(layer+1):label.Replace((char)13,(char)32).Replace((char)10,(char)32));
-     }else captionText="オブジェクト "+view.ids.Count+" 個　／　"+view.tracks.Count+"レイヤー選択中　　　初期値は先頭の長さ";
+     }else captionText="オブジェクト "+view.ids.Count+" 個　／　"+view.tracks.Count+"レイヤー選択中　　　初期値は最長のオブジェクト";
     });
     if(!same&&snap==null){ResetTarget();return;}
     if(!same){
      rate=rr;scale=kk;scene=ss;s=new Session(snap);marked.Clear();include.Checked=true;
-     Display(snap.Selected.OrderBy(x=>x.Start).First().Len);EnabledState(true);
-     Note("長さを入力して Enter、または左右の矢印で反映");
+     EnabledState(true);Display(s.Seed());
+     Note("「適用」または Enter で反映。左右の矢印で微調整");
     }
-    if(!length.Enabled){EnabledState(true);Note("長さを入力して Enter、または左右の矢印で反映");}
+    if(!length.Enabled){EnabledState(true);Note("「適用」または Enter で反映。左右の矢印で微調整");}
     header.Text=captionText;
    }catch(Exception e){EnabledState(false);Error(e);}finally{busy=false;}
   }
@@ -637,15 +765,22 @@ public static class RipplePush {
      if(!Same(a,r,k,sc))throw new LayoutChanged();
      Snapshot initial=s.initial;
      if(dir==2){
-      s.Write(a,initial);Display(initial.Selected.OrderBy(x=>x.Start).First().Len);
+      s.Write(a,s.initial);Display(s.Seed());
       Note("この選択での変更を取り消しました。");return;
      }
-     int n=ReadFrames();
-     if(dir!=0)n=Frames(Step((decimal)n*k/r,dir,Number(width.Text),unitIndex==0,r,k),r,k);
+     decimal value=ReadExact();
+     if(dir!=0){
+      decimal amount=Number(width.Text);
+      Check(unitIndex!=0||amount==decimal.Truncate(amount),"フレームの増減幅には正の整数を入力してください。");
+      value+=dir*amount*(unitIndex==0?k:r);
+     }
+     int n=Rounded(value);
      var ids=new HashSet<long>(initial.ids);if(!include.Checked)ids.ExceptWith(marked);
-     var goal=s.Goal(n,keep.Checked,push.Checked,(Mode)mode.SelectedIndex,ids);
-     s.Write(a,goal);Display(n);
-     Note(string.Format(inv,"反映済み　各 {0} f　（{1:0.######} 秒）　対象 {2} 個\n時間変更 {3} 個　位置のみ {4} 個　末尾 {5}",n,(decimal)n*k/r,ids.Count,initial.All.Count(x=>x.Len!=x.NewLen),initial.All.Count(x=>x.Delta!=0&&x.Len==x.NewLen),DeltaText(goal.Last-initial.Last,r,k)));
+     int requested=n;
+     var goal=s.PlanEdit(requested,keep.Checked,push.Checked,(Mode)mode.SelectedIndex,ids,PreserveShort,out n);
+     s.Write(a,goal);Display(n,n==requested?value:(decimal)n*k);
+     if(n!=requested)Note(string.Format(inv,"反映済み　{0} {1} f　（{2:0.######} 秒）　対象 {3} 個\n後続オブジェクトにより長さを制限しました。",PreserveShort?"基準":"各",n,(decimal)n*k/r,ids.Count));
+     else Note(string.Format(inv,(PreserveShort?"反映済み　基準 ":"反映済み　各 ")+"{0} f　（{1:0.######} 秒）　対象 {2} 個\n時間変更 {3} 個　位置のみ {4} 個　末尾 {5}",n,(decimal)n*k/r,ids.Count,initial.All.Count(x=>x.Len!=x.NewLen),initial.All.Count(x=>x.Delta!=0&&x.Len==x.NewLen),DeltaText(goal.Last-initial.Last,r,k)));
     });
    }catch(LayoutChanged e){ResetTarget();Error(e);}
    catch(Exception e){Error(e);}finally{EnabledState(s!=null);busy=false;}
